@@ -1,0 +1,33 @@
+# Python builds and environments
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+build/
+dist/
+
+# Credentials and local configuration
+.env*
+!.env.example
+.vscode/
+.idea/
+.DS_Store
+
+# Runtime data, archives and research materials
+/archive/
+/dataset/
+/benchmark/
+/benchmarks/
+/configs/benchmark*/
+/configs/validation/
+/evaluation/
+/paper_pool/
+/output/
+/runs/
+/tmp/
+/A_paper/
+/tests/
+/webapp/
+.pytest_cache/
+.ruff_cache/
+*.log

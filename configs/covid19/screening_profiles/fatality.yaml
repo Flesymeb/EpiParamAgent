@@ -1,0 +1,38 @@
+topic: fatality
+disease: covid19
+defaults:
+  thresholds:
+    strong:
+      disease_min: 4
+      parameter_min: 4
+      evidence_min: 3
+      population_min: 2
+      location_min: 2
+    possible:
+      disease_min: 3
+      parameter_min: 3
+      evidence_min: 3
+      population_min: 2
+      location_min: 2
+  policies:
+    title_abstract_mode: strict
+    title_only_mode: lenient
+    full_text_mode: standard
+    stage2_evidence_floor: 1
+    parameter_scoring_note: '- Apply the task''s stated outcomes and eligible study designs; do not equate CFR,
+      IFR, population mortality, and severity outcomes. Keep their denominators distinct.
+
+      - Original estimates from observed data or fitted models may be eligible. Case reports, reviews, and data
+      suitable for a declared calculation qualify only when the task permits them.
+
+      - At title/abstract screening, omitted death counts or a missing abstract leave eligibility unresolved when
+      a task-supported outcome-data path exists; disease relevance alone is insufficient.
+
+      - At full text, verify the required outcome and denominator. Explicit zero deaths may be relevant; a case
+      count, recovery, or silence about deaths alone does not establish zero fatality.
+
+      '
+    fulltext_rescue:
+      enabled: true
+      when_no_abstract: true
+profiles: {}
