@@ -29,7 +29,8 @@ def finalize(reviewed_path, remaining_path, output_path):
     combined = pd.concat([reviewed, remaining], ignore_index=True)
     budget = pd.to_numeric(combined["budget"], errors="coerce")
     revenue = pd.to_numeric(combined["revenue"], errors="coerce")
-    remove = budget.eq(0).fillna(False) | revenue.lt(10_000).fillna(False)
+    released = combined["status"].eq("Released").fillna(False)
+    remove = ~released | budget.eq(0).fillna(False) | revenue.lt(10_000).fillna(False)
     final = combined.loc[~remove]
     final.to_csv(output_path, index=False, encoding="utf-8-sig")
     print(f"Combined {len(combined):,} rows and removed {remove.sum():,}.")
