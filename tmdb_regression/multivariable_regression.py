@@ -1,4 +1,4 @@
-"""Second batch: adjusted budget, genre and release-month associations.
+"""Second batch: 3,720 movies overall; 3,719 with observed genres. Adjusted budget, genre and release-month associations.
 
 Run: python multivariable_regression.py
 Dependencies: numpy pandas openpyxl scipy statsmodels matplotlib
@@ -25,7 +25,7 @@ import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
-EXPECTED_IDS = "df14fde80f466532d2153678cf5475d293f9c1adbabe226c134adc1c29584226"
+EXPECTED_IDS = "33486fde8b744686d844cd200c8e43b0cef8fe5e4c7ae76ec79f2f79f789c860"
 FORMS = ["Linear-Linear", "Log-Log"]
 COLORS = ["#4C72B0", "#DD8452"]
 RED = "#C44E52"
@@ -41,19 +41,34 @@ def parse_list(value):
 
 
 def prepare(path):
-    d = pd.read_excel(path, engine="openpyxl")
-    fingerprint = hashlib.sha256(json.dumps(sorted(d.id.astype(int).tolist())).encode()).hexdigest()
-    if len(d)!=3719 or not d.id.is_unique or fingerprint!=EXPECTED_IDS:
-        raise ValueError("Use the latest confirmed 3,719-movie dataset.")
-    assert d.budget.gt(0).all() and d.revenue.gt(0).all()
+    # Agreed sample: the original 3,719 IDs plus 48382; 50875 is not included.
+    # Accept the supplied 3,721-row CSV or the exact agreed 3,720-row subset.
+    d = pd.read_csv(path) if path.suffix.lower() == ".csv" else pd.read_excel(path, engine="openpyxl")
+    if not d.id.is_unique or d.id.isna().any():
+        raise ValueError("Movie IDs must be present and unique.")
+    full_hash = hashlib.sha256(json.dumps(sorted(d.id.astype(int).tolist())).encode()).hexdigest()
+    if len(d) == 3721 and full_hash == "be65e5357fbf869fcc75facbf25abc9e94bfd3ecb3f22c6c71969d63f4ba35e5":
+        d = d.loc[d.id.ne(50875)].copy()
+    ids_hash = hashlib.sha256(json.dumps(sorted(d.id.astype(int).tolist())).encode()).hexdigest()
+    if len(d) != 3720 or ids_hash != EXPECTED_IDS:
+        raise ValueError("Use the agreed 3,720 IDs or the supplied 3,721-row source CSV.")
+    # Stable ordering makes seeded cross-validation reproducible across file orders.
+    d = d.sort_values("id").reset_index(drop=True)
+    if not (d.budget.gt(0).all() and d.revenue.gt(0).all()):
+        raise ValueError("Budget and revenue must be present and positive; no rows are silently dropped.")
     d = d.assign(B=d.budget/1e6, R=d.revenue/1e6)
-    dates = pd.to_datetime(d.release_date, errors="raise")
+    dates = pd.to_datetime(d.release_date, format="mixed", errors="raise")
+    if dates.isna().any() or d.original_language.isna().any():
+        raise ValueError("Missing release date or language requires an explicit treatment decision.")
     d["year"] = dates.dt.year; d["month"] = dates.dt.month
     d["era"] = np.where(d.year<1980,"Pre-1980",(d.year//10*10).astype(str)+"s")
     genres = d.genres.map(parse_list).map(lambda xs:[g["name"] for g in xs])
+    d["genre_observed"] = genres.map(bool)
+    if set(d.loc[~d.genre_observed, "id"]) != {48382}:
+        raise ValueError("Unexpected missing genres: review the sample before fitting.")
     countries = d.production_countries.map(parse_list)
     groups = countries.map(lambda xs:"Unknown" if not xs else ("US" if any(x.get("iso_3166_1")=="US" for x in xs) else "Non-US"))
-    counts = pd.Series([g for xs in genres for g in set(xs)]).value_counts()
+    counts = pd.Series([g for xs in genres.loc[d.genre_observed] for g in set(xs)]).value_counts()
     genre_names = sorted(counts[counts>=30].index)
     # Rare labels are not estimated separately; their movies remain in every model.
     controls = pd.DataFrame({"English":d.original_language.eq("en").astype(float)},index=d.index)
@@ -69,8 +84,10 @@ def prepare(path):
         b = d.B if form=="Linear-Linear" else np.log(d.B)
         x0 = pd.DataFrame({"const":1.,"budget":b},index=d.index)
         x1 = pd.concat([x0,controls],axis=1)
-        x2 = pd.concat([x1,genre_x],axis=1)
-        x3 = pd.concat([x2,month_x],axis=1)
+        # The user explicitly approved complete-genre cases for genre models only.
+        # Empty genres are unknown, never treated as confirmed absence of all labels.
+        x2 = pd.concat([x1,genre_x],axis=1).loc[d.genre_observed].copy()
+        x3 = pd.concat([x2,month_x.loc[x2.index]],axis=1)
         designs[form] = {"M0":x0,"M1":x1,"M2":x2,"M3":x3}
     return d,designs,counts,genre_names,counts[counts<30].to_dict()
 
@@ -87,7 +104,7 @@ def fit(y,x):
 
 
 def fit_models(d,designs):
-    return {form:{step:fit(response(d,form),x) for step,x in xs.items()} for form,xs in designs.items()}
+    return {form:{step:fit(response(d.loc[x.index],form),x) for step,x in xs.items()} for form,xs in designs.items()}
 
 
 def quadratic(x,form):
@@ -98,6 +115,7 @@ def quadratic(x,form):
 
 
 def cv_metrics(d,x,form):
+    d = d.loc[x.index]
     folds = np.array_split(np.random.default_rng(218).permutation(len(d)),5)
     prediction = np.full(len(d),np.nan)
     y = response(d,form)
@@ -133,15 +151,19 @@ def effect_table(model,terms):
 
 
 def numerical_analysis(d,designs,models):
-    metrics = {form:cv_metrics(d,designs[form]["M3"],form) for form in FORMS}
-    masks = [pd.Series(True,index=d.index),d.revenue.ge(50000),d.revenue.ge(100000)]
-    sensitivity = {form:[fit(response(d.loc[mask],form),designs[form]["M3"].loc[mask]) for mask in masks] for form in FORMS}
+    # Every CV competitor is evaluated on the SAME 3,719 genre-complete movies.
+    # M0/M1 coefficients above still use all 3,720 movies as agreed.
+    complete = d.loc[designs[FORMS[0]]["M3"].index]
+    metrics = {form:cv_metrics(complete,designs[form]["M3"],form) for form in FORMS}
+    masks = [pd.Series(True,index=complete.index),complete.revenue.ge(50000),complete.revenue.ge(100000)]
+    sensitivity = {form:[fit(response(complete.loc[mask],form),designs[form]["M3"].loc[mask]) for mask in masks] for form in FORMS}
     extended = {}
     for form in FORMS:
         xq = quadratic(designs[form]["M3"],form)
-        mq = fit(response(d,form),xq)
-        extended[form] = {"p_quadratic":float(mq.pvalues["budget_squared"]),"CV":cv_metrics(d,xq,form),
-                          "M0_CV":cv_metrics(d,designs[form]["M0"],form)}
+        mq = fit(response(complete,form),xq)
+        extended[form] = {"p_quadratic":float(mq.pvalues["budget_squared"]),"CV":cv_metrics(complete,xq,form),
+                          "M0_CV":cv_metrics(complete,designs[form]["M0"].loc[complete.index],form),
+                          "CV_n":len(complete)}
     return metrics,sensitivity,extended
 
 
@@ -172,7 +194,7 @@ def save(fig,out,name):
 
 def plot_budget(d,designs,models,metrics,extended,out):
     fig,axs=plt.subplots(2,2,figsize=(11,7.8))
-    fig.subplots_adjust(left=.075,right=.985,bottom=.125,top=.855,hspace=.50,wspace=.28)
+    fig.subplots_adjust(left=.075,right=.985,bottom=.15,top=.855,hspace=.57,wspace=.28)
     header(fig,"Budget remains positively associated with revenue",
            "M0: budget  |  M1: + era, language, country  |  M2: + genres  |  M3: + release month")
     for j,form in enumerate(FORMS):
@@ -182,7 +204,7 @@ def plot_budget(d,designs,models,metrics,extended,out):
         ax=axs[0,j]
         ax.fill_between(range(4),ci[:,0],ci[:,1],color=COLORS[j],alpha=.17,linewidth=0)
         ax.plot(range(4),beta,color=COLORS[j],marker='o',lw=1.8,ms=5)
-        ax.set_xticks(range(4),steps)
+        ax.set_xticks(range(4),[f"{step}\nn={int(m.nobs):,}" for step,m in zip(steps,fits)])
         ax.set_title(f"{'ab'[j]}  {form}: budget coefficient",loc='left',weight='bold',pad=10)
         ax.set_ylabel("Revenue / budget slope" if j==0 else "Budget elasticity")
         ax.set_xlim(-.12,3.12)
@@ -195,7 +217,8 @@ def plot_budget(d,designs,models,metrics,extended,out):
     # Standardize over the observed covariates and express each form relative to
     # its own 28M budget reference; log-log is a geometric-level ratio.
     ax=axs[1,0]
-    grid=np.linspace(float(d.B.quantile(.05)),float(d.B.quantile(.95)),160)
+    complete = d.loc[designs[FORMS[0]]["M3"].index]
+    grid=np.linspace(float(complete.B.quantile(.05)),float(complete.B.quantile(.95)),160)
     for j,form in enumerate(FORMS):
         model=models[form]['M3'];cov=np.asarray(model.cov_params());beta=np.asarray(model.params)
         xref=designs[form]['M3'].mean().to_numpy(copy=True)
@@ -245,8 +268,12 @@ def plot_budget(d,designs,models,metrics,extended,out):
                        Line2D([],[],marker='s',ls='',markerfacecolor='white',color='#526070',label='RMSE')],
               ncol=2,frameon=False,fontsize=8,loc='upper left')
     ax.xaxis.set_major_locator(MaxNLocator(4))
-    fig.text(.075,.025,'n = 3,719. Shading: HC3 95% CIs. Panel c compares mean vs. geometric fitted levels; these are associations, not causal effects.\nQ adds squared budget (linear) or squared ln-budget (log). CV uses training-only smearing for log models.\nM3 negative predictions: 7.7% (linear), 0% (log). R² values apply to each model\'s own response scale.',
-             fontsize=7.6,color='#647080',linespacing=1.5)
+    fig.text(.075,.022,
+             f"M0/M1: n = {len(d):,}; M2/M3: n = {len(complete):,} (ID 48382 has no recorded genre). HC3 95% CIs.\n"
+             f"CV uses the same {len(complete):,} genre-complete movies and folds for every model; training-only smearing for log models.\n"
+             f"M3 negative CV predictions: {metrics['Linear-Linear']['negative_pct']:.1f}% (linear), {metrics['Log-Log']['negative_pct']:.1f}% (log). Q adds squared budget or ln-budget.\n"
+             "M1 to M2 changes both covariates and sample. R² applies to each response scale. These are associations, not causal effects.",
+             fontsize=7.2,color='#647080',linespacing=1.4)
     save(fig,out,'04_budget_models.png')
 
 
@@ -259,7 +286,7 @@ def plot_effects(model,genres,out):
     fig,axs=plt.subplots(1,2,figsize=(11,7))
     fig.subplots_adjust(left=.14,right=.985,bottom=.17,top=.845,wspace=.34)
     header(fig,'Genres and release months retain adjusted associations',
-           'Log-log M3  |  Budget, era, language, country, genres and month held in the same model')
+           f"Log-log M3  |  {int(model.nobs):,} genre-complete movies  |  ID 48382 excluded only from genre models")
     ax=axs[0]
     pos=np.arange(len(g))
     ax.barh(pos,g.pct,color=COLORS[0],height=.55,alpha=.65)
@@ -290,7 +317,7 @@ def plot_effects(model,genres,out):
     ax.set_xlabel('Release month (categorical)')
     ax.text(.03,.985,'Joint Wald p < 0.001' if month_p<.001 else f'Joint Wald p = {month_p:.3f}',
             transform=ax.transAxes,ha='left',va='top',fontsize=8,color='#526070')
-    fig.text(.075,.035,'Percentages compare geometric levels in log-log M3; genres can overlap. Pointwise 95% HC3 intervals are shown.\nThe band joins month-specific intervals for display; January is fixed at zero. Neither panel establishes causation.',
+    fig.text(.075,.035,f"Overall sample: 3,720; M3: {int(model.nobs):,} with observed genres. Missing genres are not coded as absence.\nPercentages compare geometric fitted levels. Pointwise 95% HC3 intervals; January reference. No causal interpretation.",
              fontsize=7.8,color='#647080',linespacing=1.5)
     save(fig,out,'05_genre_month_effects.png')
     return g,months,{'genres':genre_p,'months':month_p}
@@ -300,7 +327,7 @@ def plot_checks(d,models,sensitivity,genres,extended,out):
     fig,axs=plt.subplots(2,2,figsize=(11,7.8))
     fig.subplots_adjust(left=.075,right=.985,bottom=.16,top=.85,hspace=.48,wspace=.28)
     header(fig,'Diagnostics and sensitivity qualify the conclusions',
-           'M3 checks  |  Full sample vs. revenue thresholds of 50k and 100k  |  No movies dropped from the primary sample')
+           f"Overall n = {len(d):,}  |  M3 uses {int(models[FORMS[0]]['M3'].nobs):,} genre-complete movies  |  Revenue sensitivity checks")
     residuals=[models[f]['M3'].get_influence().resid_studentized_internal for f in FORMS]
     lower=min(float(r.min()) for r in residuals)-.6;upper=max(float(r.max()) for r in residuals)+.6
     for j,form in enumerate(FORMS):
@@ -323,7 +350,7 @@ def plot_checks(d,models,sensitivity,genres,extended,out):
         beta=np.array([m.params['budget'] for m in sensitivity[form]])
         relative=100*(beta/beta[0]-1)
         ax.plot(range(3),relative,color=COLORS[j],marker='o',lw=1.8,ms=5,label=form)
-    ax.set_xticks(range(3),['All\nn=3,719','>=50k\nn=3,696','>=100k\nn=3,683'])
+    ax.set_xticks(range(3),[f"{label}\nn={int(m.nobs):,}" for label,m in zip(['All','>=50k','>=100k'],sensitivity[FORMS[0]])])
     ax.set_xlim(-.12,2.12)
     ax.set_xlabel('Revenue retained')
     ax.set_ylabel('Change in budget slope (%)')
@@ -379,7 +406,7 @@ def main(input_path,out):
                       'rare_genres_not_separately_modeled':rare},ensure_ascii=True,indent=2))
     print('\nInterpretation and limits:')
     print('Controls: pre-1980 / decades; English vs non-English; US / non-US / unknown production country.')
-    print('No release-year restriction, no inflation adjustment. All 3719 movies remain in primary models.')
+    print('No release-year restriction or inflation adjustment. M0/M1: 3720; M2/M3: 3719 genre-complete cases. ID 48382 is retained in budget-only/control models.')
     print('Genres use multiple binary labels, selected by frequency >=30 before modeling, not by significance.')
     print('Figure 05 uses log-log M3 for relative association interpretation; raw-scale CV favors the linear benchmark.')
     print('This choice is not evidence that log-log M3 is the unique best model. Q is an explored extension only.')
@@ -393,7 +420,7 @@ def main(input_path,out):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--input',type=Path,default=Path.home()/'Downloads'/'tmdb_movies_filtered.xlsx')
+    parser.add_argument('--input',type=Path,default=Path(__file__).resolve().parent.parent/'tmdb_6000_combined_filtered.csv')
     parser.add_argument('--output',type=Path,default=Path(__file__).resolve().parent)
     args=parser.parse_args()
     main(args.input.resolve(),args.output.resolve())

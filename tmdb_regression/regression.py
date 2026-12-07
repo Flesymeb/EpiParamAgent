@@ -1,7 +1,7 @@
-"""Compact regression exploration using the updated 3,719-movie dataset.
+"""Compact regression exploration using the updated 3,720-movie sample.
 
 Run: python regression.py
-Or:  python regression.py --input PATH.xlsx --output OUTPUT_FOLDER
+Or:  python regression.py --input PATH.csv --output OUTPUT_FOLDER
 Dependencies: numpy pandas openpyxl scipy statsmodels matplotlib
 
 Only three English-language PNG figures are written. Numerical results,
@@ -25,7 +25,7 @@ from matplotlib.lines import Line2D
 from matplotlib.ticker import MaxNLocator
 
 FORMS = ["Linear-Linear", "Log-Linear", "Linear-Log", "Log-Log"]
-EXPECTED_IDS = "df14fde80f466532d2153678cf5475d293f9c1adbabe226c134adc1c29584226"
+EXPECTED_IDS = "33486fde8b744686d844cd200c8e43b0cef8fe5e4c7ae76ec79f2f79f789c860"
 BLUE, RED, GOLD = "#4C72B0", "#C44E52", "#D99A29"
 COLORS = ["#4C72B0", "#DD8452", "#55A868", "#8172B3"]
 
@@ -49,12 +49,21 @@ def style():
 
 
 def read_data(path):
-    d = pd.read_excel(path, engine="openpyxl")
+    # Agreed sample: the original 3,719 IDs plus 48382; 50875 is not included.
+    # Accept the supplied 3,721-row CSV or the exact agreed 3,720-row subset.
+    d = pd.read_csv(path) if path.suffix.lower() == ".csv" else pd.read_excel(path, engine="openpyxl")
+    if not d.id.is_unique or d.id.isna().any():
+        raise ValueError("Movie IDs must be present and unique.")
+    full_hash = hashlib.sha256(json.dumps(sorted(d.id.astype(int).tolist())).encode()).hexdigest()
+    if len(d) == 3721 and full_hash == "be65e5357fbf869fcc75facbf25abc9e94bfd3ecb3f22c6c71969d63f4ba35e5":
+        d = d.loc[d.id.ne(50875)].copy()
     ids_hash = hashlib.sha256(json.dumps(sorted(d.id.astype(int).tolist())).encode()).hexdigest()
-    if len(d) != 3719 or not d.id.is_unique or ids_hash != EXPECTED_IDS:
-        raise ValueError("Use the latest confirmed 3,719-movie dataset.")
+    if len(d) != 3720 or ids_hash != EXPECTED_IDS:
+        raise ValueError("Use the agreed 3,720 IDs or the supplied 3,721-row source CSV.")
+    # Stable ordering makes seeded cross-validation reproducible across file orders.
+    d = d.sort_values("id").reset_index(drop=True)
     if not (d.budget.gt(0).all() and d.revenue.gt(0).all()):
-        raise ValueError("Budget and revenue must be positive.")
+        raise ValueError("Budget and revenue must be present and positive; no rows are silently dropped.")
     return d.assign(B=d.budget / 1e6, R=d.revenue / 1e6)
 
 
@@ -91,7 +100,7 @@ def scatter_figure(d, models, out):
     fig, axs = plt.subplots(2, 2, figsize=(10, 7.6))
     fig.subplots_adjust(left=.075, right=.985, bottom=.095, top=.835, hspace=.37, wspace=.22)
     header(fig, "Transformations reveal different budget-revenue patterns",
-           "3,719 movies  |  Each panel fits the same observations on a different scale")
+           f"{len(d):,} movies  |  Each panel fits the same observations on a different scale")
     handles = [Line2D([], [], marker="o", ls="", color=BLUE, markersize=4, label="Movies"),
                Line2D([], [], color=RED, lw=2, label="OLS fit"),
                Line2D([], [], marker="o", ls="", color=GOLD, markersize=5, label="Binned means")]
@@ -123,7 +132,7 @@ def diagnostic_figure(d, models, out):
     fig, axs = plt.subplots(2, 2, figsize=(10, 7.3))
     fig.subplots_adjust(left=.075, right=.985, bottom=.10, top=.855, hspace=.38, wspace=.22)
     header(fig, "No functional form fully removes heteroscedasticity",
-           "Studentized residuals reveal changing spread and remaining curvature")
+           f"{len(d):,} movies  |  Studentized residuals reveal changing spread and remaining curvature")
     handles = [Line2D([], [], marker="o", ls="", color=BLUE, markersize=4, label="Residuals"),
                Line2D([], [], color=RED, lw=2, label="LOWESS trend")]
     fig.legend(handles=handles, loc="upper right", bbox_to_anchor=(.987, .938), ncol=2, frameon=False, fontsize=8.5)
@@ -164,7 +173,6 @@ def doubling_change(model, form, budget):
 
 def sensitivity_figure(d, out):
     samples = [d, d.loc[d.revenue.ge(50000)], d.loc[d.revenue.ge(100000)]]
-    assert [len(s) for s in samples] == [3719, 3696, 3683]
     estimates = {(form,j):fit(sample, form) for j,sample in enumerate(samples) for form in FORMS}
     slopes = np.array([[estimates[f,j].params[1] for j in range(3)] for f in FORMS])
     relative = 100*(slopes/slopes[:, [0]]-1)
@@ -173,7 +181,7 @@ def sensitivity_figure(d, out):
     fig, axs = plt.subplots(1, 2, figsize=(11, 5.1), gridspec_kw={"width_ratios":[1.1,1]})
     fig.subplots_adjust(left=.075, right=.985, bottom=.17, top=.80, wspace=.34)
     header(fig, "Low-revenue records affect magnitude, not direction",
-           "Full sample: 3,719 movies  |  Revenue >= 50k: 3,696  |  Revenue >= 100k: 3,683")
+           f"Full sample: {len(samples[0]):,} movies  |  Revenue >= 50k: {len(samples[1]):,}  |  Revenue >= 100k: {len(samples[2]):,}")
     labels = ["All", ">=50k", ">=100k"]
     for i, form in enumerate(FORMS):
         axs[0].plot(range(3), relative[i], marker="o", ms=5, lw=1.8, color=COLORS[i], label=form)
@@ -242,7 +250,7 @@ def main(input_path, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--input", type=Path, default=Path.home()/"Downloads"/"tmdb_movies_filtered.xlsx")
+    parser.add_argument("--input", type=Path, default=Path(__file__).resolve().parent.parent/"tmdb_6000_combined_filtered.csv")
     parser.add_argument("--output", type=Path, default=Path(__file__).resolve().parent)
     args = parser.parse_args()
     main(args.input.resolve(), args.output.resolve())
