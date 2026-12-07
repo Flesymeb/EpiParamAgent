@@ -13,6 +13,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter
+from openpyxl import load_workbook
 
 BLUE, ORANGE, RED = "#4C72B0", "#DD8452", "#C44E52"
 BUDGET_GROUPS = (
@@ -22,15 +23,13 @@ BUDGET_GROUPS = (
 )
 
 
-def dated_rows(path, *, require_dates=False):
+def dated_rows(path):
     records = {}
     with path.open(encoding="utf-8-sig", newline="") as file:
         for row in csv.DictReader(file, strict=True):
             try:
                 released = date.fromisoformat(row["release_date"][:10])
             except ValueError:
-                if require_dates:
-                    raise ValueError(f"{path.name}: invalid release date for ID {row['id']}")
                 continue
             movie_id = row["id"].strip()
             if not movie_id or movie_id in records:
@@ -39,9 +38,29 @@ def dated_rows(path, *, require_dates=False):
     return records
 
 
+def reviewed_rows(path):
+    records = {}
+    workbook = load_workbook(path, read_only=True, data_only=True)
+    try:
+        rows = workbook.active.values
+        header = next(rows)
+        for values in rows:
+            if all(value is None for value in values):
+                continue
+            row = dict(zip(header, values))
+            movie_id = str(row["id"]).strip() if row["id"] is not None else ""
+            if not movie_id or movie_id in records:
+                raise ValueError(f"Missing or duplicate ID {movie_id!r}")
+            released = date.fromisoformat(str(row["release_date"])[:10])
+            records[movie_id] = released, row
+    finally:
+        workbook.close()
+    return records
+
+
 def plot(filtered_path, original_path, output):
     csv.field_size_limit(10_000_000)
-    filtered = dated_rows(filtered_path, require_dates=True)
+    filtered = reviewed_rows(filtered_path)
     original = dated_rows(original_path)
     for movie_id, (released, _) in filtered.items():
         if movie_id not in original or original[movie_id][0] != released:
@@ -189,7 +208,7 @@ def plot(filtered_path, original_path, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("filtered", type=Path, help="Filtered movie CSV")
+    parser.add_argument("filtered", type=Path, help="Reviewed movie XLSX")
     parser.add_argument("original", type=Path, help="Original movie CSV")
     parser.add_argument("--out", type=Path, default=Path(__file__).with_name("tmdb_time_series.png"))
     args = parser.parse_args()
