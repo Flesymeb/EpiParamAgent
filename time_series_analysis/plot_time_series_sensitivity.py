@@ -1,6 +1,7 @@
 """Compare TMDB time-series results across minimum box-office thresholds."""
 import argparse
 import calendar
+import csv
 from collections import defaultdict
 from datetime import date
 from math import isfinite
@@ -12,7 +13,6 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
 from matplotlib.ticker import PercentFormatter
-from openpyxl import load_workbook
 
 SCENARIOS = (
     (0, "All retained films", "#4C72B0", "o"),
@@ -22,24 +22,19 @@ SCENARIOS = (
 
 
 def read_movies(path):
+    csv.field_size_limit(10_000_000)
     movies = []
-    workbook = load_workbook(path, read_only=True, data_only=True)
-    try:
-        rows = workbook.active.values
-        header = next(rows)
-        for values in rows:
-            if all(value is None for value in values):
-                continue
-            row = dict(zip(header, values))
-            released = date.fromisoformat(str(row["release_date"])[:10])
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        for row in csv.DictReader(source, strict=True):
+            if row["status"] != "Released":
+                raise ValueError(f"Expected Released status for movie ID {row['id']}")
+            released = date.fromisoformat(row["release_date"][:10])
             budget, revenue = float(row["budget"]), float(row["revenue"])
             if not (isfinite(budget) and isfinite(revenue) and budget > 0 and revenue > 0):
                 raise ValueError(f"Invalid budget or box office for movie ID {row['id']}.")
             movies.append((released.year, released.month, budget, revenue))
-    finally:
-        workbook.close()
     if not movies:
-        raise ValueError("The baseline workbook contains no movies.")
+        raise ValueError("The baseline CSV contains no movies.")
     return movies
 
 
@@ -167,10 +162,10 @@ def plot(movies, output):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("baseline_xlsx", type=Path)
+    parser.add_argument("baseline_csv", type=Path)
     parser.add_argument("--out", type=Path,
                         default=Path(__file__).with_name("tmdb_time_series_sensitivity.png"))
     args = parser.parse_args()
     if args.out.suffix.lower() != ".png":
         parser.error("--out must name a PNG file.")
-    plot(read_movies(args.baseline_xlsx), args.out)
+    plot(read_movies(args.baseline_csv), args.out)
